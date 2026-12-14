@@ -1,29 +1,56 @@
 # chiramiss
 
-A [summaly](https://github.com/misskey-dev/summaly)-compatible library and standalone server that summarizes web pages:
-give it a URL and it returns the page's title, description, thumbnail, icon, oEmbed player and so on.
-Misskey-family servers (tiramiss, endolphin, Misskey itself) use such summaries for URL previews.
+chiramiss generates URL previews for Misskey, tiramiss and endolphin. It uses less CPU and memory than
+[summaly](https://github.com/misskey-dev/summaly) under concurrent load and sends fewer requests to the sites
+your users share.
+
+Give it a URL to get the page title, description, thumbnail, icon, oEmbed player and other preview data.
 
 - **Library**: [`@tiramiss-community/chiramiss`](https://www.npmjs.com/package/@tiramiss-community/chiramiss) on npm.
   A drop-in replacement for `@misskey-dev/summaly` v5.5.2.
 - **Server**: the Docker image `ghcr.io/tiramiss-community/chiramiss` (linux/amd64, linux/arm64).
   Works as the "summary proxy" of a Misskey server (`urlPreviewSummaryProxyUrl`).
 
-Compared with upstream summaly, chiramiss
+## Why chiramiss?
 
-- blocks requests to private IP addresses **before connecting** (redirects included), not after receiving the response;
-- keeps per-call settings (such as the HTTP `agent`) per call instead of in module-level state, so differently
-  configured calls in one process do not interfere;
-- shares in-flight requests for the same URL and caches results (failures included) for a short time,
-  so a URL shown on many timelines at once reaches the target site once;
-- parses only what it needs (mostly `<head>`) instead of building a DOM of the whole page;
-- supports outbound HTTP(S) proxies in the standalone server, with the private IP block still in effect.
+- **Reduce traffic to linked sites.** When many timelines request the same URL with the same settings, chiramiss
+  shares one fetch per process by default. It caches successful previews for 5 minutes and failures for 30 seconds.
+- **Use less CPU and memory.** For most pages, chiramiss stops parsing at the end of `<head>`, skipping the work
+  of building a DOM for the entire page.
+- **Block private IP addresses before connecting.** By default, chiramiss checks every redirect hop as well as
+  oEmbed and favicon requests.
+- **Keep concurrent calls independent.** Each call uses its own settings, including the HTTP `agent`.
+- **Route outbound traffic through an HTTP(S) proxy.** The standalone server keeps private IP blocking in effect.
 
-See [Performance](#performance) for how it compares with summaly in speed and in the load it puts on sites.
+## Performance
 
-Requires Node.js `^22.22.2 || ^24.17.0 || >=26.4.0`. ESM only.
+When 100 clients requested a preview of the same oEmbed URL at once, the site received **2 HTTP requests**
+from chiramiss and **400** from summaly. With 100 clients requesting distinct articles, chiramiss served
+**14.7× as many previews per second**.
+
+| Metric | summaly 5.6.0 | chiramiss |
+|:-------|--------------:|----------:|
+| Requests to the site for 100 simultaneous previews of one oEmbed URL | 400 | **2** |
+| Article previews per second at 100 concurrent requests | 48.0 | **706.1** |
+| Mean CPU time per preview under concurrent load | 25.06 ms | **1.92 ms** |
+| Peak memory under concurrent load | 226.9 MiB | **108.1 MiB** |
+| Median article latency with 50 ms round-trip delay | 175.9 ms | **53.9 ms** |
+| Median article latency with no added delay | 22.8 ms | **2.1 ms** |
+
+We tested chiramiss [`5c0223f`](https://github.com/tiramiss-community/chiramiss/commit/5c0223f4679a5582b33ab5f9f4308298fa31a87c)
+and summaly on 2026-12-14 against a simulated site, with 2 CPUs and 1 GiB of memory per server.
+Concurrent tests used a 50 ms round-trip delay. CPU and memory figures cover 10, 50 and 100 concurrent requests.
+
+The article tests used distinct URLs with a shared favicon. chiramiss reused the favicon check from warmup,
+while summaly checked it for every page. With a unique favicon URL per article, the speedup fell from **3.3×**
+to **1.7×** at 50 ms and from **11.0×** to **8.3×** with no added delay.
+
+See the [full report](docs/benchmark.md) for measurement details and the [benchmark guide](packages/bench/README.md)
+to reproduce the tests.
 
 ## Quick start
+
+Requires Node.js `^22.22.2 || ^24.17.0 || >=26.4.0`. ESM only.
 
 ### Library
 
@@ -98,18 +125,6 @@ instead (see [Known limitations](docs/compatibility.md#known-limitations)), whic
 
 **Contact.** Please open an issue at <https://github.com/tiramiss-community/chiramiss/issues>.
 For problems with requests from one particular server, contacting that server's administrator is usually faster.
-
-## Performance
-
-At commit [`90e1c62`](https://github.com/tiramiss-community/chiramiss/commit/90e1c627b5c3ab6d322e501e5f5f396a82b4cf29)
-(measured 2026-11-12, before the GET-first change in PR #16), chiramiss summarized a typical article page
-**6.6× faster** than summaly (median, no added network latency). This includes the favicon-check cache:
-summaly sent 1.0 `HEAD /favicon.ico` per page and chiramiss 0.0. With a unique favicon URL per page,
-the measured ratio was **5.5×**.
-
-The benchmark uses a local fake site under equal CPU and memory limits; no third-party site is contacted.
-See the [full report](docs/benchmark.md) for tables, caveats and environment, and the
-[benchmark guide](packages/bench/README.md) to reproduce the measurements.
 
 ## License and credits
 
