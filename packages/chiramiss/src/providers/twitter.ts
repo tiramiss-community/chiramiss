@@ -107,7 +107,7 @@ export const twitter: Provider = {
 		const id = parseStatusId(url);
 
 		if (id === null) {
-			return null;
+			throw new Error('not an X post URL');
 		}
 		const endpoint = new URL(OEMBED_ENDPOINT);
 

@@ -109,8 +109,21 @@ function strictUtf8(body: Buffer): string | null {
 	}
 }
 
-/** ISO-2022 encodings use ESC to switch character sets, even though the bytes are all 7-bit. */
-const ESC = 0x1b;
+/** Find an ISO-2022-JP character set switch, skipping unrelated escapes such as ANSI colors. */
+function findIso2022JpEscape(body: Buffer): number {
+	for (let i = body.indexOf(0x1b); i !== -1; i = body.indexOf(0x1b, i + 1)) {
+		// ESC $ @, ESC $ B (JIS X 0208) or ESC ( B, ESC ( J, ESC ( I (ASCII, Roman, Katakana).
+		const second = body[i + 1];
+		const third = body[i + 2];
+
+		if ((second === 0x24 && (third === 0x40 || third === 0x42)) ||
+			(second === 0x28 && (third === 0x42 || third === 0x4a || third === 0x49))) {
+			return i;
+		}
+	}
+
+	return -1;
+}
 
 function fromDetection(body: Buffer, asUtf8: () => Resolved | null): Resolved | null {
 	if (body.length === 0) {
@@ -120,7 +133,7 @@ function fromDetection(body: Buffer, asUtf8: () => Resolved | null): Resolved | 
 
 	// chardet may call a plain ASCII sample ISO-8859-1 even if the rest is in another encoding.
 	if (isAscii(sample)) {
-		const escape = body.indexOf(ESC);
+		const escape = findIso2022JpEscape(body);
 
 		if (escape === -1) {
 			const utf8 = asUtf8();

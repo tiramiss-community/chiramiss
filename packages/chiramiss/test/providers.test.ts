@@ -186,6 +186,13 @@ describe('builtinProviders', () => {
 });
 
 describe('twitter', () => {
+	test('対象外の URL を直接渡すと通信せずに例外を投げる', async () => {
+		const { ctx, received } = await loopback((_req, res) => res.writeHead(404).end());
+
+		await expect(twitter.summarize(ctx, new URL('https://x.com/home'))).rejects.toThrow('not an X post URL');
+		expect(received).toHaveLength(0);
+	});
+
 	const oembed = (overrides: Record<string, unknown> = {}) => JSON.stringify({
 		url: 'https://x.com/XDevelopers/status/1234567890',
 		author_name: 'Developers',
