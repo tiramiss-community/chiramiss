@@ -14,7 +14,27 @@ export type HeadInfo = {
  * これより深い入れ子に達したら読むのをやめる。htmlparser2 はタグ 1 つごとに現在の深さに比例する手間がかかるため、
  * 深さに上限がないと入れ子の深いページで二次時間になる。実際のページはこれよりずっと浅い。
  */
-const MAX_DEPTH = 128;
+export const MAX_DEPTH = 128;
+
+// https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inforeign
+// These start tags end foreign content even when htmlparser2 emits no corresponding close event.
+const EXIT_FOREIGN = new Set([
+	'b', 'big', 'blockquote', 'body', 'br', 'center', 'code', 'dd', 'div', 'dl', 'dt', 'em', 'embed',
+	'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'hr', 'i', 'img', 'li', 'listing', 'menu', 'meta',
+	'nobr', 'ol', 'p', 'pre', 'ruby', 's', 'small', 'span', 'strong', 'strike', 'sub', 'sup', 'table',
+	'tt', 'u', 'ul', 'var',
+]);
+const SVG_INTEGRATION = new Set(['foreignObject', 'desc', 'title']);
+const MATH_INTEGRATION = new Set(['mi', 'mo', 'mn', 'ms', 'mtext']);
+
+function isIntegrationPoint(root: 'svg' | 'math', name: string, encoding?: string): boolean {
+	if (root === 'svg') {
+		return SVG_INTEGRATION.has(name);
+	}
+
+	return MATH_INTEGRATION.has(name) ||
+		(name === 'annotation-xml' && /^(text\/html|application\/xhtml\+xml)$/i.test(encoding ?? ''));
+}
 
 /**
  * `</head>` か `<body>` に達するまでだけ読む軽量パーサ。
@@ -31,6 +51,9 @@ export function parseHead(html: string): HeadInfo {
 	let inTitle = false;
 	let titleText = '';
 	let depth = 0;
+	// Track the outermost SVG/MathML root by depth. HTML inside an integration point such as
+	// foreignObject belongs to that root and must not end it or supply a page title.
+	let foreign: { name: 'svg' | 'math'; depth: number; integrationDepth: number } | null = null;
 	// Nothing after this point can change the result. pause() stops the tokenizer right after the current
 	// tag, even in the middle of the string written, so the rest of the page is never tokenized.
 	const stopIfDone = () => {
@@ -48,8 +71,17 @@ export function parseHead(html: string): HeadInfo {
 
 				return;
 			}
+			if (!foreign && (name === 'svg' || name === 'math')) {
+				foreign = { name, depth, integrationDepth: 0 };
+			} else if (foreign && !foreign.integrationDepth) {
+				if (EXIT_FOREIGN.has(name) || (name === 'font' && ('color' in attrs || 'face' in attrs || 'size' in attrs))) {
+					foreign = null;
+				} else if (isIntegrationPoint(foreign.name, name, attrs['encoding'])) {
+					foreign.integrationDepth = depth;
+				}
+			}
 			if (name === 'title') {
-				if (state.title === null) {
+				if (state.title === null && !foreign) {
 					inTitle = true;
 					titleText = '';
 				}
@@ -95,6 +127,11 @@ export function parseHead(html: string): HeadInfo {
 			}
 		},
 		onclosetag(name) {
+			if (foreign?.depth === depth) {
+				foreign = null;
+			} else if (foreign?.integrationDepth === depth) {
+				foreign.integrationDepth = 0;
+			}
 			depth--;
 			if (name === 'title' && inTitle) {
 				inTitle = false;

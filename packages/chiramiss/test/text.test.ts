@@ -10,6 +10,14 @@ describe('clip', () => {
 		expect(clip('abcdef', 3)).toBe('abc...');
 	});
 
+	test('UTF-16 の上限でサロゲートペアを分断しない', () => {
+		expect(clip('ab😀c', 2)).toBe('ab...');
+		expect(clip('ab😀c', 3)).toBe('ab...');
+		expect(clip('ab😀c', 4)).toBe('ab😀...');
+		expect(clip('ab😀', 4)).toBe('ab😀');
+		expect(clip('😀', 1)).toBe('...');
+	});
+
 	test('空文字列や空白だけの文字列は手を付けずに返す', () => {
 		expect(clip('', 3)).toBe('');
 		expect(clip('     ', 3)).toBe('     ');

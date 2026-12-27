@@ -9,6 +9,7 @@ import { builtinProviders } from '@/providers/index.js';
 import { npm } from '@/providers/npm.js';
 import { nvd } from '@/providers/nvd.js';
 import { fromPlugin } from '@/providers/provider.js';
+import { twitter } from '@/providers/twitter.js';
 import { wikipedia } from '@/providers/wikipedia.js';
 import { StatusError } from '@/http/status-error.js';
 import type { GeneralScrapingOptions, SummaryPlugin } from '@/types.js';
@@ -111,6 +112,35 @@ describe('test()', () => {
 		expect(nvd.test(new URL(url))).toBe(expected);
 	});
 
+	const twitterCases: [string, boolean][] = [
+		['https://x.com/XDevelopers/status/1234567890', true],
+		['https://twitter.com/XDevelopers/status/1234567890', true],
+		['https://www.x.com/XDevelopers/status/1234567890', true],
+		['https://www.twitter.com/XDevelopers/status/1234567890', true],
+		['https://mobile.x.com/XDevelopers/status/1234567890', true],
+		['https://mobile.twitter.com/XDevelopers/status/1234567890', true],
+		['https://x.com/XDevelopers/status/1234567890?s=20&t=abc', true],
+		['https://x.com/XDevelopers/status/1234567890/photo/1', true],
+		['https://x.com/XDevelopers/statuses/1234567890', true],
+		['https://x.com/i/status/1234567890', true],
+		['https://x.com/i/web/status/1234567890', true],
+		['https://x.com/XDevelopers', false],
+		['https://x.com/XDevelopers/status/', false],
+		['https://x.com/XDevelopers/status/abc', false],
+		['https://x.com/XDevelopers/status/123abc', false],
+		['https://x.com/a/b/status/1234567890', false],
+		['http://x.com/a/status/1', false],
+		['http://twitter.com/a/status/1', false],
+		['ftp://x.com/a/status/1', false],
+		['https://x.com/home', false],
+		['https://x.com.example/XDevelopers/status/1234567890', false],
+		['https://api.x.com/XDevelopers/status/1234567890', false],
+	];
+
+	test.each(twitterCases)('twitter: %s → %s', (url, expected) => {
+		expect(twitter.test(new URL(url))).toBe(expected);
+	});
+
 	const npmCases: [string, boolean][] = [
 		['https://www.npmjs.com/package/misskey-js', true],
 		['https://npmjs.com/package/misskey-js', true],
@@ -149,9 +179,128 @@ describe('test()', () => {
 });
 
 describe('builtinProviders', () => {
-	test('本家と同じ順の 4 つ (amazon, bluesky, wikipedia, branchio) の後に chiramiss 独自の nvd, npm', () => {
-		expect(builtinProviders).toEqual([amazon, bluesky, wikipedia, branchioDeeplinks, nvd, npm]);
-		expect(builtinProviders.map(p => p.name)).toEqual(['amazon', 'bluesky', 'wikipedia', 'branchio-deeplinks', 'nvd', 'npm']);
+	test('既存プロバイダの順序を維持して twitter を追加', () => {
+		expect(builtinProviders).toEqual([amazon, bluesky, wikipedia, branchioDeeplinks, nvd, npm, twitter]);
+		expect(builtinProviders.map(p => p.name)).toEqual(['amazon', 'bluesky', 'wikipedia', 'branchio-deeplinks', 'nvd', 'npm', 'twitter']);
+	});
+});
+
+describe('twitter', () => {
+	test('対象外の URL を直接渡すと通信せずに例外を投げる', async () => {
+		const { ctx, received } = await loopback((_req, res) => res.writeHead(404).end());
+
+		await expect(twitter.summarize(ctx, new URL('https://x.com/home'))).rejects.toThrow('not an X post URL');
+		expect(received).toHaveLength(0);
+	});
+
+	const oembed = (overrides: Record<string, unknown> = {}) => JSON.stringify({
+		url: 'https://x.com/XDevelopers/status/1234567890',
+		author_name: 'Developers',
+		author_url: 'https://x.com/XDevelopers',
+		html: '<blockquote class="twitter-tweet" data-dnt="true"><p lang="ja" dir="ltr">1 行目 &amp; <a href="https://x.com/hashtag/tag?src=hash">#tag</a><br><br>3 行目 <a href="https://t.co/abc">pic.x.com/abc</a></p>&mdash; Developers (@XDevelopers) <a href="https://x.com/XDevelopers/status/1234567890?ref_src=twsrc%5Etfw">December 21, 2026</a></blockquote>\n\n',
+		width: 550,
+		height: null,
+		type: 'rich',
+		cache_age: '3153600000',
+		provider_name: 'X',
+		provider_url: 'https://x.com',
+		version: '1.0',
+		...overrides,
+	});
+
+	test('oEmbed API を omit_script で取得し、本文と投稿者から要約する', async () => {
+		const { ctx, received } = await loopback((_req, res) => send(res, oembed(), 'application/json; charset=utf-8'));
+
+		const summary = await twitter.summarize(ctx, new URL('https://twitter.com/someone/status/1234567890/photo/1?s=20'));
+
+		expect(summary).toEqual({
+			title: 'Developers (@XDevelopers)',
+			icon: 'https://abs.twimg.com/favicons/twitter.3.ico',
+			description: '1 行目 & #tag\n\n3 行目 pic.x.com/abc',
+			thumbnail: null,
+			thumbnailStyle: null,
+			player: { url: null, width: null, height: null, allow: [] },
+			sitename: 'X',
+			activityPub: null,
+			fediverseCreator: null,
+		});
+		expect(received).toHaveLength(1);
+		expect(received[0]).toMatchObject({ method: 'GET', host: 'publish.x.com' });
+		const query = new URL(received[0].url, 'https://publish.x.com').searchParams;
+
+		expect(new URL(received[0].url, 'https://publish.x.com').pathname).toBe('/oembed');
+		expect(query.get('url')).toBe('https://x.com/i/status/1234567890');
+		expect(query.get('omit_script')).toBe('true');
+		expect(query.get('dnt')).toBe('true');
+		expect(received[0].headers['user-agent']).toBe(ctx.options.userAgent);
+	});
+
+	test('最初の段落だけを読み、スクリプトや代替コンテンツを除く', async () => {
+		const html = '<blockquote><p>post<script>other</script><style>a{}</style><noscript>fallback</noscript> text</p><p>other</p></blockquote>';
+		const { ctx } = await loopback((_req, res) => send(res, oembed({ html }), 'application/json'));
+
+		expect((await twitter.summarize(ctx, new URL('https://x.com/a/status/1')))?.description).toBe('post text');
+	});
+
+	test('サロゲートペアの途中で切らない', async () => {
+		const prefix = 'a'.repeat(299);
+		const html = `<blockquote><p>${prefix}😀</p><p>other</p></blockquote>`;
+		const { ctx } = await loopback((_req, res) => send(res, oembed({ html }), 'application/json'));
+
+		expect((await twitter.summarize(ctx, new URL('https://x.com/a/status/1')))?.description).toBe(prefix + '...');
+	});
+
+	test('入れ子が深すぎる場合は解析を打ち切る', async () => {
+		const html = '<blockquote><p>first' + '<span>'.repeat(200) + 'hidden</p></blockquote>';
+		const { ctx } = await loopback((_req, res) => send(res, oembed({ html }), 'application/json'));
+
+		expect((await twitter.summarize(ctx, new URL('https://x.com/a/status/1')))?.description).toBe('first');
+	});
+
+	test('本文は 300 文字で切る', async () => {
+		const html = `<blockquote class="twitter-tweet"><p>${'あ'.repeat(310)}</p>&mdash; A (@a)</blockquote>`;
+		const { ctx } = await loopback((_req, res) => send(res, oembed({ html }), 'application/json'));
+
+		const summary = await twitter.summarize(ctx, new URL('https://x.com/a/status/1'));
+
+		expect(summary?.description).toBe('あ'.repeat(300) + '...');
+	});
+
+	test('投稿者の名前や URL、本文、provider_name がなくても欠けたまま要約する', async () => {
+		const { ctx } = await loopback((_req, res) => send(res, JSON.stringify({ html: '<blockquote class="twitter-tweet"><p></p></blockquote>' }), 'application/json'));
+
+		const summary = await twitter.summarize(ctx, new URL('https://x.com/a/status/1'));
+
+		expect(summary).toMatchObject({ title: null, description: null, sitename: 'X' });
+	});
+
+	test.each([
+		['author_name だけ', { author_url: 'not a url' }, 'Developers'],
+		['http の投稿者 URL', { author_url: 'http://x.com/other' }, 'Developers'],
+		['別ホストの投稿者 URL', { author_url: 'https://example.com/other' }, 'Developers'],
+		['author_url だけ', { author_name: ' ' }, '@XDevelopers'],
+	])('%s なら title はそれだけ', async (_label, overrides, title) => {
+		const { ctx } = await loopback((_req, res) => send(res, oembed(overrides), 'application/json'));
+
+		const summary = await twitter.summarize(ctx, new URL('https://x.com/a/status/1'));
+
+		expect(summary?.title).toBe(title);
+	});
+
+	test.each([
+		['不正な JSON', '{'],
+		['html がない', JSON.stringify({ author_name: 'A' })],
+		['オブジェクトでない', 'null'],
+	])('%s なら fetch failed', async (_label, body) => {
+		const { ctx } = await loopback((_req, res) => send(res, body, 'application/json'));
+
+		await expect(twitter.summarize(ctx, new URL('https://x.com/a/status/1'))).rejects.toThrow('fetch failed');
+	});
+
+	test('削除された投稿など、oEmbed API が 404 なら StatusError', async () => {
+		const { ctx } = await loopback((_req, res) => res.writeHead(404).end());
+
+		await expect(twitter.summarize(ctx, new URL('https://x.com/a/status/1'))).rejects.toBeInstanceOf(StatusError);
 	});
 });
 

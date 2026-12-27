@@ -5,6 +5,8 @@ import { MemorySummaryCache } from '@/coalesce/memory-cache.js';
 import { type CoalesceDeps, runCoalesced } from '@/coalesce/run.js';
 import { type ScrapeContext, createScrapeContext, fetchWithContext, fixOptions } from '@/context.js';
 import { pageRequest, scrapeGeneral, summarizePage, toPage } from '@/extract/general.js';
+import { sanitizeUrls } from '@/extract/urls.js';
+import { withYouTubeStart } from '@/extract/youtube.js';
 import { privateIpAllowedByEnv } from '@/http/address-guard.js';
 import { GuardedAgentPool } from '@/http/agent-pool.js';
 import { DEFAULT_CACHE_TTL, DEFAULT_ERROR_CACHE_TTL } from '@/options.js';
@@ -67,7 +69,7 @@ export function createSummarizer(base: SummarizeOptions = {}): (url: string, opt
 	const inProcessCoordinator = new InProcessCoordinator();
 	const agentPool = new GuardedAgentPool();
 
-	return (url, options = {}) => {
+	return async (url, options = {}) => {
 		// Fixed when the call starts: the summary key, the transport and the favicon check keys are all built from
 		// these, whatever the caller or the environment changes while the call runs.
 		const opts = fixOptions({
@@ -85,11 +87,20 @@ export function createSummarizer(base: SummarizeOptions = {}): (url: string, opt
 			errorCacheTtl: options.errorCacheTtl ?? base.errorCacheTtl ?? DEFAULT_ERROR_CACHE_TTL,
 		};
 
-		return runCoalesced(
+		const result = await runCoalesced(
 			deps,
 			() => buildRequestKey(url, opts, allowPrivateIp),
 			() => summarizeUncached(url, opts, deps, allowPrivateIp, agentPool),
 		);
+
+		// Also check results from an external cache written by an earlier version.
+		const summary = sanitizeUrls(result);
+
+		if (summary.player.url !== null) {
+			summary.player.url = withYouTubeStart(new URL(summary.url), summary.player.url);
+		}
+
+		return summary;
 	};
 }
 

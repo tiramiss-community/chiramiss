@@ -1,8 +1,8 @@
 # chiramiss
 
-chiramiss generates URL previews for Misskey, tiramiss and endolphin. It uses less CPU and memory than
-[summaly](https://github.com/misskey-dev/summaly) under concurrent load and sends fewer requests to the sites
-your users share.
+chiramiss generates URL previews for Misskey, tiramiss and endolphin. In our [benchmarks](#performance) it used
+less CPU and memory under concurrent load and sent fewer requests to linked sites than
+[summaly 5.6.0](https://github.com/misskey-dev/summaly/tree/5.6.0).
 
 Give it a URL to get the page title, description, thumbnail, icon, oEmbed player and other preview data.
 
@@ -21,6 +21,8 @@ Give it a URL to get the page title, description, thumbnail, icon, oEmbed player
   oEmbed and favicon requests.
 - **Keep concurrent calls independent.** Each call uses its own settings, including the HTTP `agent`.
 - **Route outbound traffic through an HTTP(S) proxy.** The standalone server keeps private IP blocking in effect.
+- **Preview posts on X and share YouTube timestamps.** X previews show the author and post text. YouTube
+  players start at the time specified by the link's `t` parameter.
 
 ## Performance
 
@@ -109,7 +111,7 @@ ChiramissBot/<version> (+https://github.com/tiramiss-community/chiramiss#readme)
 **What it does.** ChiramissBot makes link previews. When a user of a Misskey-family server (or another service
 that uses chiramiss) posts a URL, the server fetches that page once to build the preview card shown with the post
 (title, description, thumbnail). Besides the page itself it may fetch what the page names for the preview (its
-oEmbed endpoint and favicon) and follow its redirects. For a few sites (Wikipedia, NVD, npm) it reads their public API
+oEmbed endpoint and favicon) and follow its redirects. For Wikipedia, NVD, npm and X posts it reads their public API
 instead of the page's HTML: a posted URL of such a site gets only a HEAD to follow its redirects, and when a URL of
 another site redirects there, the GET that followed the redirects stops reading the page once the redirects land on
 it. It does not crawl and does not follow other links. chiramiss keeps the summary only in a short-lived cache.

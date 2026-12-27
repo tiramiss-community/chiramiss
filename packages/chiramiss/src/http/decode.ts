@@ -1,4 +1,5 @@
 // Derived from misskey-dev/summaly (MIT)
+import { isAscii } from 'node:buffer';
 import { detect } from 'chardet';
 
 /** How far into the body `<meta charset>` is looked for. The HTML spec prescans 1024 bytes; this is more lenient. */
@@ -96,47 +97,122 @@ function fromMeta(body: Buffer): string | null {
 	return null;
 }
 
-function isValidUtf8(body: Buffer): boolean {
-	try {
-		strictUtf8TextDecoder.decode(body);
+/** The encoding of a body, and its text when finding the encoding already decoded it. */
+type Resolved = { encoding: string; text?: string };
 
-		return true;
+/** The body decoded as UTF-8, or null when it is not valid UTF-8. */
+function strictUtf8(body: Buffer): string | null {
+	try {
+		return strictUtf8TextDecoder.decode(body);
 	} catch {
-		return false;
+		return null;
 	}
 }
 
-function fromDetection(body: Buffer): string | null {
+/** Find an ISO-2022-JP character set switch, skipping unrelated escapes such as ANSI colors. */
+function findIso2022JpEscape(body: Buffer): number {
+	for (let i = body.indexOf(0x1b); i !== -1; i = body.indexOf(0x1b, i + 1)) {
+		// ESC $ @, ESC $ B (JIS X 0208) or ESC ( B, ESC ( J, ESC ( I (ASCII, Roman, Katakana).
+		const second = body[i + 1];
+		const third = body[i + 2];
+
+		if ((second === 0x24 && (third === 0x40 || third === 0x42)) ||
+			(second === 0x28 && (third === 0x42 || third === 0x4a || third === 0x49))) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
+function fromDetection(body: Buffer, asUtf8: () => Resolved | null): Resolved | null {
 	if (body.length === 0) {
 		return null;
 	}
-	const sampled = detect(body.subarray(0, CHARDET_SAMPLE_BYTES));
+	let sample = body.subarray(0, CHARDET_SAMPLE_BYTES);
 
-	if (sampled?.toLowerCase() !== 'ascii') {
-		return sampled ? canonicalEncoding(sampled) : null;
-	}
-	// An ASCII-only sample says nothing about the rest. Most such pages are UTF-8, which is cheap to confirm;
-	// otherwise fall back to detecting on the whole body (slow, but only for undeclared non-UTF-8 pages).
-	if (isValidUtf8(body)) {
-		return 'utf-8';
-	}
-	const whole = detect(body);
+	// chardet may call a plain ASCII sample ISO-8859-1 even if the rest is in another encoding.
+	if (isAscii(sample)) {
+		const escape = findIso2022JpEscape(body);
 
-	return whole ? canonicalEncoding(whole) : null;
+		if (escape === -1) {
+			const utf8 = asUtf8();
+
+			if (utf8) {
+				return utf8;
+			}
+			// Only pay for full detection when the prefix gives no clues and the body is invalid UTF-8.
+			sample = body;
+		} else {
+			// A late ISO-2022-JP escape would pass UTF-8 validation. Sample from that escape instead.
+			sample = body.subarray(escape, escape + CHARDET_SAMPLE_BYTES);
+		}
+	}
+	const detected = detect(sample);
+	const encoding = detected ? canonicalEncoding(detected) : null;
+
+	return encoding ? { encoding } : null;
 }
 
 /**
- * Detects the encoding of an HTML body, in the order browsers use:
+ * Finds the encoding of an HTML body, mostly in the order browsers use:
  * BOM → content-type charset → `<meta charset>` near the top → chardet on a sample → utf-8.
- * Returns a WHATWG canonical encoding name.
- * Upstream ran chardet on the whole body first, which dominated the cost of a summary.
+ *
+ * Unlike browsers, two declarations servers often get wrong are not taken at their word, so that such pages
+ * still read correctly:
+ * - UTF-8 (in the content-type or a meta) is used only when the body is valid UTF-8; otherwise the next clue decides.
+ * - windows-1252 (ISO-8859-1) in the content-type, often a server's default, comes after the page's own clues
+ *   (its meta, then detection).
+ *
+ * Normally chardet sees only a sample, as running it on a whole page can dominate the cost of a summary.
  */
+function resolve(body: Buffer, contentType: string | undefined): Resolved {
+	const bom = fromBom(body);
+
+	if (bom) {
+		return { encoding: bom };
+	}
+
+	// Decoded at most once: a valid result is the text of the page, so it is not decoded again.
+	let utf8: string | null | undefined;
+	const asUtf8 = (): Resolved | null => {
+		if (utf8 === undefined) {
+			utf8 = strictUtf8(body);
+		}
+
+		return utf8 === null ? null : { encoding: 'utf-8', text: utf8 };
+	};
+
+	const header = fromContentType(contentType);
+
+	if (header === 'utf-8') {
+		const resolved = asUtf8();
+
+		if (resolved) {
+			return resolved;
+		}
+	} else if (header !== null && header !== 'windows-1252') {
+		return { encoding: header };
+	}
+
+	const meta = fromMeta(body);
+
+	if (meta === 'utf-8') {
+		const resolved = asUtf8();
+
+		if (resolved) {
+			return resolved;
+		}
+	} else if (meta !== null) {
+		return { encoding: meta };
+	}
+
+	return fromDetection(body, asUtf8) ?? { encoding: header === 'windows-1252' ? header : 'utf-8' };
+}
+
+/** The WHATWG canonical name of the encoding of an HTML body (see resolve). */
 export function detectEncoding(body: Buffer, contentType?: string): string {
-	return fromBom(body)
-		?? fromContentType(contentType)
-		?? fromMeta(body)
-		?? fromDetection(body)
-		?? 'utf-8';
+	return resolve(body, contentType).encoding;
 }
 
 export function toUtf8(body: Buffer, encoding: string): string {
@@ -151,5 +227,7 @@ export function toUtf8(body: Buffer, encoding: string): string {
 }
 
 export function decodeHtml(body: Buffer, contentType?: string): string {
-	return toUtf8(body, detectEncoding(body, contentType));
+	const { encoding, text } = resolve(body, contentType);
+
+	return text ?? toUtf8(body, encoding);
 }
