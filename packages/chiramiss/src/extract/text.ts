@@ -4,7 +4,7 @@ function isBlank(s: string | null | undefined): boolean {
 	return s == null || s.trim() === '';
 }
 
-/** Trims `s` and cuts it to `max` characters, appending `...` when cut. Blank input is returned as is. */
+/** Trims and clips to at most `max` UTF-16 code units plus `...`. Blank input is returned as is. */
 export function clip(s: string, max: number): string {
 	if (isBlank(s)) {
 		return s;
@@ -12,7 +12,14 @@ export function clip(s: string, max: number): string {
 
 	const trimmed = s.trim();
 
-	return trimmed.length > max ? trimmed.slice(0, max) + '...' : trimmed;
+	if (trimmed.length <= max) {
+		return trimmed;
+	}
+
+	// A code point above U+FFFF spans both sides of the cut if it starts at max - 1.
+	const end = (trimmed.codePointAt(max - 1) ?? 0) > 0xffff ? max - 1 : max;
+
+	return trimmed.slice(0, end) + '...';
 }
 
 /** Escapes `s` for use as a literal inside a (non-unicode) RegExp. Uses RegExp.escape where it exists (Node 24+). */

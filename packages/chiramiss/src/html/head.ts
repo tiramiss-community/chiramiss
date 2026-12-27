@@ -14,7 +14,10 @@ export type HeadInfo = {
  * これより深い入れ子に達したら読むのをやめる。htmlparser2 はタグ 1 つごとに現在の深さに比例する手間がかかるため、
  * 深さに上限がないと入れ子の深いページで二次時間になる。実際のページはこれよりずっと浅い。
  */
-const MAX_DEPTH = 128;
+export const MAX_DEPTH = 128;
+
+/** SVG and MathML titles describe an element within the page. */
+const FOREIGN_ROOTS = new Set(['svg', 'math']);
 
 /**
  * `</head>` か `<body>` に達するまでだけ読む軽量パーサ。
@@ -31,6 +34,8 @@ export function parseHead(html: string): HeadInfo {
 	let inTitle = false;
 	let titleText = '';
 	let depth = 0;
+	// An SVG title is an HTML integration point, so track the enclosing elements ourselves.
+	let foreignDepth = 0;
 	// Nothing after this point can change the result. pause() stops the tokenizer right after the current
 	// tag, even in the middle of the string written, so the rest of the page is never tokenized.
 	const stopIfDone = () => {
@@ -48,8 +53,13 @@ export function parseHead(html: string): HeadInfo {
 
 				return;
 			}
+			if (FOREIGN_ROOTS.has(name)) {
+				foreignDepth++;
+
+				return;
+			}
 			if (name === 'title') {
-				if (state.title === null) {
+				if (state.title === null && foreignDepth === 0) {
 					inTitle = true;
 					titleText = '';
 				}
@@ -96,7 +106,9 @@ export function parseHead(html: string): HeadInfo {
 		},
 		onclosetag(name) {
 			depth--;
-			if (name === 'title' && inTitle) {
+			if (FOREIGN_ROOTS.has(name)) {
+				foreignDepth--;
+			} else if (name === 'title' && inTitle) {
 				inTitle = false;
 				state.title = titleText;
 				stopIfDone();

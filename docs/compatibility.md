@@ -5,6 +5,10 @@
 chiramiss keeps the public interface of summaly v5.5.2. Results can differ from upstream in details (how a title or
 thumbnail is picked); the compatibility target is the interface, not byte-identical output.
 
+chiramiss adopts selected [summaly v6 changes](https://github.com/misskey-dev/summaly/blob/6.0.0/CHANGELOG.md)
+while keeping the v5 plugin signatures, default Fastify export and chiramiss's built-in caching. Applications
+using v6 subpath imports or its new plugin API need changes to use chiramiss.
+
 chiramiss has its own names (`summarize`, `SummaryResult`, `CHIRAMISS_*`, ...). summaly's names are kept as aliases of
 them, so code and configuration written for summaly keep working (see
 [Names kept for summaly compatibility](#names-kept-for-summaly-compatibility)).
@@ -22,7 +26,7 @@ them, so code and configuration written for summaly keep working (see
   `thumbnailStyle`, `sitename`, `player` (`url`, `width`, `height`, `allow`), `sensitive`, `activityPub`,
   `fediverseCreator`, `url`.
 - Custom plugins (`SummaryPlugin`: `test(url)`, `summarize(url, opts)`) work as before. Built-in plugins cover
-  Amazon, Bluesky, Wikipedia and branch.io deep links, as upstream (plus NVD and npm; see
+  Amazon, Bluesky, Wikipedia and branch.io deep links, as upstream (plus NVD, npm and X posts, see
   [Differences from upstream](#differences-from-upstream)).
 - The package is ESM, so `await import('@misskey-dev/summaly')` keeps working.
 - `version` is chiramiss's own version (it does not continue upstream's numbering).
@@ -78,10 +82,17 @@ Behavior that intentionally differs from summaly v5.5.2:
   Upstream (got) effectively skipped it for compressed responses, so a compressed page whose `content-length`
   exceeds the limit is now rejected even if it would decompress to less.
 - **A timeout of `0`** (`responseTimeout`, `operationTimeout`) means no timeout, as in Node.js.
-- **The page encoding** is decided the way browsers do: BOM, then the `Content-Type` charset, then a
-  `<meta charset>` in the first 8 KB, and only then byte-level detection (chardet) on the first 16 KB.
-  Upstream ran chardet on the whole body first, which was the most expensive step of a summary.
-  A page whose header or meta declares the wrong charset is now decoded as declared.
+- **Page encoding** follows the BOM, the `Content-Type` charset, a meta declaration in the first 8 KiB and
+  byte-level detection on the first 16 KiB, in that order. A UTF-8 declaration is skipped if the bytes are
+  invalid UTF-8. A windows-1252 or ISO-8859-1 header comes after meta and detection. If the sample is plain
+  ASCII, chiramiss looks for ISO-2022 escape sequences further into the page. Without an escape it tries
+  UTF-8, then runs detection on the whole page if validation fails.
+- **Page titles** skip `<title>` elements inside SVG and MathML. When clipping a title or description,
+  chiramiss preserves UTF-16 surrogate pairs, even if that leaves one code unit unused.
+- **Preview URLs** are checked even for custom plugins and cache hits. Only absolute HTTP(S) URLs are returned
+  in `player.url` and `activityPub`. Images in `icon` and `thumbnail` may also use `data:image/`.
+- **YouTube** timestamps on the final page URL carry over to the embedded player, including players returned
+  by custom plugins. See [Preview fields](library.md#preview-fields).
 - **oEmbed and favicon requests** use the same User-Agent, timeouts and size limit as the page request.
 - **The page is fetched once.** Upstream sends a HEAD that follows the redirects to find the final URL, then GETs that
   URL. chiramiss GETs the posted URL, follows its redirects and summarizes that response, unless a provider (built in
@@ -128,6 +139,10 @@ Behavior that intentionally differs from summaly v5.5.2:
   package or version (the registry answers 404) makes the summary fail. Package names are case-sensitive, so the name
   in the URL is used as is. Built-in providers are tried before custom plugins, so a custom plugin for `npmjs.com`
   (or `npmjs.org`) no longer gets these URLs.
+- **X posts** use the [oEmbed approach from summaly PR #105](https://github.com/misskey-dev/summaly/pull/105).
+  The built-in provider takes HTTPS post URLs on `x.com` and `twitter.com`, including their `www` and `mobile`
+  subdomains, before custom plugins. It sends the post ID to `publish.x.com` and returns the author and text
+  without a thumbnail or player. A failed API request fails the summary.
 - **Custom plugins** receive the options as the caller gave them, like upstream: keys that were not set stay
   `undefined` (defaults are not filled in) and `lang` is passed as given.
 - **Results are cached and in-flight requests are shared by default** (see [Caching](library.md#caching-and-request-sharing)).

@@ -113,6 +113,16 @@ one that makes calls with different keys wait (a global lock, a limit of N tasks
 summary holds its slot while its favicon check waits for one. Limit concurrency around `summarize` instead.
 `MemorySummaryCache`, `InProcessCoordinator` and `StatusError` are exported.
 
+## Preview fields
+
+- For HTTPS post links on X (including twitter.com), chiramiss asks [X's oEmbed API](https://docs.x.com/x-for-websites/oembed-api)
+  for the post by ID. The title shows the author's name and handle when available. The description preserves
+  line breaks and link text. These previews have no thumbnail or player.
+- For YouTube links, a timestamp such as `?t=1m5s` on the final page URL becomes `start=65` on YouTube and
+  YouTube NoCookie embeds. An existing `start` takes precedence.
+- In all summaries, including those from custom plugins and caches, `player.url` and `activityPub` accept absolute
+  HTTP(S) URLs. `icon` and `thumbnail` also accept `data:image/` URLs. Other values become `null`.
+
 ## Custom plugins
 
 ```ts
@@ -125,7 +135,10 @@ const plugin: SummaryPlugin = {
 await summarize(url, { plugins: [plugin] });
 ```
 
-**Plugins do their own requests.** A plugin gets the URL and the options, as upstream, but not chiramiss's
+Built-in providers take precedence. If you already have a custom plugin for X, the built-in provider now
+handles matching HTTPS post URLs. Other X pages, such as profiles, remain available to your plugin.
+
+**Plugins do their own requests.** A plugin gets the URL and the options, as in summaly v5, but not chiramiss's
 connection settings: the private IP block, `allowedPrivateNetworks`, `proxy` and `agent` do not apply to requests a
 plugin makes. If a plugin fetches anything derived from the URL, it must filter private addresses itself.
 

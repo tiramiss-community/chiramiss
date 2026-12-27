@@ -588,6 +588,69 @@ describe('最終 URL の解決とページの取得', () => {
 		fediverseCreator: null,
 	};
 
+	test.each([
+		['https://x.com/user/status/123', true, ['HEAD x.com', 'GET publish.x.com']],
+		['https://x.com/user/status/123', false, ['GET publish.x.com']],
+		['https://short.test/link', true, ['GET short.test', 'GET x.com', 'GET publish.x.com']],
+	] as const)('X の投稿を oEmbed で要約し、同時取得とキャッシュを共有する %s followRedirects=%s', async (url, followRedirects, expected) => {
+		const requests: string[] = [];
+		const post = 'https://x.com/user/status/123';
+		const host = await serve((req, res) => {
+			requests.push(`${req.method} ${req.headers.host}`);
+			if (req.headers.host === 'short.test') {
+				res.writeHead(302, { location: post }).end();
+			} else if (req.headers.host === 'publish.x.com') {
+				res.end(JSON.stringify({ html: '<blockquote><p>hello</p></blockquote>' }));
+			} else {
+				res.writeHead(403).end();
+			}
+		});
+		const agents = loopbackAgents(Number(new URL(host).port));
+
+		cleanups.push(() => agents.destroy());
+		const cached = createSummarizer({ agent: agents, followRedirects, plugins: [pathPlugin('/user').plugin] });
+		const results = await Promise.all([cached(url), cached(url)]);
+
+		expect(results[0]).toMatchObject({ description: 'hello', url: post });
+		expect(await cached(url)).toEqual(results[0]);
+		expect(requests).toEqual(expected);
+	});
+
+	test('YouTube へのリダイレクト後の t を oEmbed に反映し、HEAD を追加しない', async () => {
+		const target = 'https://www.youtube.com/watch?v=ID&t=1m5s';
+		const { host, requests } = await recordingServer((req, res) => {
+			if (req.url === '/short') {
+				res.writeHead(302, { location: target }).end();
+			} else if (req.url === '/oembed') {
+				res.end(JSON.stringify({
+					version: '1.0', type: 'video', width: 200, height: 113,
+					html: '<iframe src="https://www.youtube.com/embed/ID?feature=oembed" allowfullscreen></iframe>',
+				}));
+			} else if (req.url?.startsWith('/watch')) {
+				sendWithLength(res, Buffer.from('<link type="application/json+oembed" href="/oembed">'));
+			} else {
+				res.writeHead(404).end();
+			}
+		});
+		const agents = loopbackAgents(Number(new URL(host).port));
+
+		cleanups.push(() => agents.destroy());
+		const summary = await summarize('https://youtu.be/short', { agent: agents });
+
+		expect(summary.url).toBe(target);
+		expect(summary.player).toEqual({ url: 'https://www.youtube.com/embed/ID?feature=oembed&start=65', width: 200, height: 113, allow: ['fullscreen'] });
+		expect(requests).toEqual(['GET /short', 'GET /watch?v=ID&t=1m5s', 'GET /oembed']);
+	});
+
+	test('YouTube の開始位置はカスタムプラグインにも適用し、元の player は変更しない', async () => {
+		const player = { ...pluginResult.player, url: 'https://www.youtube-nocookie.com/embed/ID' };
+		const plugin = { test: () => true, summarize: async () => ({ ...pluginResult, player }) };
+		const result = await summarize('https://youtu.be/ID?t=90', { plugins: [plugin], followRedirects: false });
+
+		expect(result.player.url).toBe('https://www.youtube-nocookie.com/embed/ID?start=90');
+		expect(player.url).toBe('https://www.youtube-nocookie.com/embed/ID');
+	});
+
 	/** A plugin for the URLs whose path starts with `prefix`; records the URLs it summarizes. */
 	function pathPlugin(prefix: string): { plugin: SummaryPlugin; urls: string[] } {
 		const urls: string[] = [];
